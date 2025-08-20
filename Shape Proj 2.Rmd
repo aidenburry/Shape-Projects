@@ -1,0 +1,510 @@
+---
+title: "Shape Project 2"
+output: html_document
+date: "2025-04-24"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# NOTE, I changed a lot of this code from what the paper showed, as I was trying to see if there was anything else going on 
+
+# Packages and read binary image function
+
+```{r}
+library(imager)
+library(dplyr)
+library(fdasrvf)
+library(rsample)
+
+main_dir = "C:/Users/aiden/Desktop/mask/"
+
+image_files = list.files(main_dir, pattern = "\\.jpg$", recursive = TRUE, full.names = TRUE)
+
+stages = sapply(strsplit(list.files(main_dir, pattern = "\\.jpg$", recursive = TRUE), "/|\\\\"), `[`, 1)
+
+
+# Binary Image Reader
+
+read_binary_image = function(path){
+  img = load.image(path)
+  
+  if(dim(img)[4] > 1){ # If RGB, make Grayscale
+    
+    img = grayscale(img)
+  }
+  
+
+  binary_img = as.cimg(img > 0.5) # Convert to binary
+  
+  return(binary_img)
+}
+
+
+
+```
+
+
+
+# Get boundary Function
+
+```{r}
+# Boundary Function 
+extract_boundary = function(binary_img) {
+  
+  img_matrix = as.matrix(binary_img) # Turn image into matrix
+  
+  contours = contourLines(x = 1:ncol(img_matrix), y = 1:nrow(img_matrix), z = img_matrix, levels = 0.5) 
+  
+  if(length(contours) > 0){ # In case there are specs (CHATGPT HELPED HERE)
+    
+    longest_contour = contours[[which.max(sapply(contours, function(x) length(x$x)))]]
+    boundary_points = data.frame(x = longest_contour$x, y = longest_contour$y)
+    
+    return(boundary_points)
+  } 
+}
+```
+
+
+# Execute
+
+```{r}
+# Loop over images
+all_boundaries = list()
+
+for(i in seq_along(image_files)){
+  
+  binary_img = read_binary_image(image_files[i])
+  
+  boundary = extract_boundary(binary_img)
+  
+  boundary$stage = as.integer(stages[i]) # Add Stage
+  
+  boundary$patient_id <- paste0("Patient_", i) # Add identifier
+  
+  all_boundaries[[i]] = boundary
+}
+
+# Combine all boundaries into one data frame if you want
+boundary_data = bind_rows(all_boundaries)
+
+
+boundary_data = boundary_data %>% filter(stage != 0)
+
+test = boundary_data %>% filter(patient_id == 'Patient_1977')
+
+plot(test$x, test$y, type = "l", main = "Tumor boundary")
+
+
+test_im = read_binary_image(image_files[1845])
+
+plot(test_im)
+```
+
+# Resample boundary points and do train/test
+
+```{r}
+Sampled_Data = data.frame()
+
+boundary_data = boundary_data %>% filter(patient_id != "Patient_2407")
+boundary_data = boundary_data %>% filter(patient_id != "Patient_2411")
+
+for(i in 995:length(unique(boundary_data$patient_id))){
+
+  
+  print(i)
+  
+
+  
+  This_patient = unique(boundary_data$patient_id)[i]
+  
+  Pat_data = boundary_data %>% filter(patient_id == This_patient)
+  
+  Stage = unique(Pat_data$stage)
+  
+  patient_boundary = Pat_data %>% select(x,y)
+  
+  Pat_mat = matrix(t(patient_boundary), nrow = 2)
+  
+  curve_resampled = resamplecurve(Pat_mat, N = 100, mode = 'C')
+  
+  Reconstruct = data.frame(x = curve_resampled[1,],y = curve_resampled[2,])
+  Reconstruct$Stage = Stage
+  Reconstruct$patient_id = This_patient
+  
+  Sampled_Data = rbind(Sampled_Data, Reconstruct)
+  
+}
+
+
+
+
+unique_patients <- Sampled_Data %>% 
+  distinct(patient_id)
+
+# Now use initial_split correctly
+patient_split <- initial_split(unique_patients, prop = 0.5)
+
+train_ids <- training(patient_split) %>% pull(patient_id)
+test_ids  <- testing(patient_split) %>% pull(patient_id)
+
+# Filter full dataset using patient_id
+train_data <- Sampled_Data %>% filter(patient_id %in% train_ids)
+test_data  <- Sampled_Data %>% filter(patient_id %in% test_ids)
+
+
+test = boundary_data %>% filter(patient_id == 'Patient_1977')
+
+plot(test$x, test$y, type = "l", main = "Tumor boundary")
+
+test = Sampled_Data %>% filter(patient_id == 'Patient_1977')
+
+plot(test$x, test$y, type = "l", main = "Tumor boundary")
+
+```
+
+# Create Array and get kmeans
+
+```{r}
+
+n_points <- 100
+
+
+# Stage 1
+
+stage1 <- train_data %>% filter(Stage == 1)
+
+stage1 <- stage1 %>%
+  filter(patient_id %in% sample(unique(patient_id), 70))
+
+patient_ids <- unique(stage1$patient_id)
+n_curves <- length(patient_ids)
+
+# Initialize array
+curve_array <- array(NA, dim = c(2, n_points, n_curves))
+
+dim(curve_array)
+
+# Fill array
+for (i in seq_along(patient_ids)) {
+  temp_data <- stage1 %>%
+    filter(patient_id == patient_ids[i]) %>%
+    arrange(row_number())  
+  
+  curve_array[1,,i] <- temp_data$x
+  curve_array[2,,i] <- temp_data$y
+}
+
+
+kmean_result1 <- curve_karcher_mean(curve_array, mode = "C", maxit = 5, scale = F)
+
+
+
+
+
+# Stage 2
+
+stage2 <- train_data %>% filter(Stage == 2)
+
+stage2 <- stage2 %>%
+  filter(patient_id %in% sample(unique(patient_id), 70))
+
+patient_ids <- unique(stage2$patient_id)
+n_curves <- length(patient_ids)
+
+# Initialize array
+curve_array <- array(NA, dim = c(2, n_points, n_curves))
+
+dim(curve_array)
+
+# Fill array
+for (i in seq_along(patient_ids)) {
+  temp_data <- stage2 %>%
+    filter(patient_id == patient_ids[i]) %>%
+    arrange(row_number())  
+  
+  curve_array[1,,i] <- temp_data$x
+  curve_array[2,,i] <- temp_data$y
+}
+
+
+kmean_result2 <- curve_karcher_mean(curve_array, mode = "C", maxit = 5, scale = F)
+
+
+
+
+
+
+# Stage 3
+
+stage3 <- train_data %>% filter(Stage == 3)
+
+stage3 <- stage3 %>%
+  filter(patient_id %in% sample(unique(patient_id), 70))
+
+patient_ids <- unique(stage3$patient_id)
+n_curves <- length(patient_ids)
+
+# Initialize array
+curve_array <- array(NA, dim = c(2, n_points, n_curves))
+
+dim(curve_array)
+
+# Fill array
+for (i in seq_along(patient_ids)) {
+  temp_data <- stage3 %>%
+    filter(patient_id == patient_ids[i]) %>%
+    arrange(row_number())  
+  
+  curve_array[1,,i] <- temp_data$x
+  curve_array[2,,i] <- temp_data$y
+}
+
+
+kmean_result3 <- curve_karcher_mean(curve_array, mode = "C", maxit = 5, scale = F)
+  
+
+  
+```
+
+
+
+Looking at the means
+
+
+
+```{r}
+plot(kmean_result1$mu[1,], kmean_result1$mu[2,], type = "l", main = "Karcher Mean Curve")
+plot(kmean_result2$mu[1,], kmean_result2$mu[2,], type = "l", main = "Karcher Mean Curve")
+plot(kmean_result3$mu[1,], kmean_result3$mu[2,], type = "l", main = "Karcher Mean Curve")
+
+plot(kmean_result1$mu[1,], kmean_result1$mu[2,], type = "l", main = "Karcher Mean Curve")
+lines(kmean_result2$mu[1,], kmean_result2$mu[2,], col = "green")
+lines(kmean_result3$mu[1,], kmean_result3$mu[2,], col = "orange")
+legend("topright", legend = c("Stage 1", "Stage 2", "Stage 3"),
+       col = c("black", "green", "orange"), lty = 1)
+```
+
+Test set
+
+```{r}
+
+# Stage 1 test
+
+stage1 <- test_data %>% filter(Stage == 3)
+
+stage1 <- stage1 %>%
+  filter(patient_id %in% sample(unique(patient_id), 20))
+
+
+patient_ids <- unique(stage1$patient_id)
+n_curves <- length(patient_ids)
+
+# Initialize array
+curve_array <- array(NA, dim = c(2, n_points, n_curves))
+
+
+# Fill array
+for (i in seq_along(patient_ids)) {
+  temp_data <- stage1 %>%
+    filter(patient_id == patient_ids[i]) %>%
+    arrange(row_number())  
+  
+  curve_array[1,,i] <- temp_data$x
+  curve_array[2,,i] <- temp_data$y
+  
+  for (i in 1:n_curves) {
+  x_mean <- mean(curve_array[1, , i])
+  y_mean <- mean(curve_array[2, , i])
+  curve_array[1, , i] <- curve_array[1, , i] - x_mean
+  curve_array[2, , i] <- curve_array[2, , i] - y_mean
+}
+  
+  
+}
+
+
+
+
+
+classify_curve <- function(test_curve, means_list) {
+  dists <- sapply(means_list, function(mean_curve) {
+    calc_shape_dist(mean_curve, test_curve,  mode = "C")[[1]]
+  })
+  class_label <- which.min(dists)
+  return(class_label)
+}
+
+# Make a list of means
+means_list = list(
+  kmean_result1$mu, 
+  kmean_result2$mu, 
+  kmean_result3$mu
+)
+
+# Apply to each test curve
+predicted_labels <- sapply(1:dim(curve_array)[3], function(i) {
+  test_curve <- curve_array[,,i]
+  classify_curve(test_curve, means_list)
+})
+
+table(predicted_labels)
+```
+
+
+
+
+# PCA 
+
+
+
+```{r}
+n_points <- 100
+
+
+# All stages
+
+All_Stage <- train_data %>%
+  filter(patient_id %in% sample(unique(patient_id), 200))
+
+patient_ids <- unique(All_Stage$patient_id)
+n_curves <- length(patient_ids)
+
+# Initialize array
+curve_array <- array(NA, dim = c(2, n_points, n_curves))
+
+dim(curve_array)
+
+# Fill array
+for (i in seq_along(patient_ids)) {
+  temp_data <- All_Stage %>%
+    filter(patient_id == patient_ids[i]) %>%
+    arrange(row_number())  
+  
+  curve_array[1,,i] <- temp_data$x
+  curve_array[2,,i] <- temp_data$y
+}
+
+
+
+mu_curve <- curve_karcher_mean(curve_array, mode = 'C')
+
+K = curve_karcher_cov(mu_curve$v)
+npc = 25
+
+curve_PCA = curve_principal_directions(mu_curve$v, K, mu_curve$mu, no = npc, mode = 'C')
+
+
+
+labels <- All_Stage %>%
+  group_by(patient_id) %>%
+  slice(1) %>%
+  pull(Stage) %>%
+  as.factor()
+
+pc_scores <- curve_PCA$coef
+```
+
+
+# Model
+
+```{r}
+library(nnet)
+df = as.data.frame(t(pc_scores))
+model <- multinom(labels ~ .,df)
+summary(model)
+
+
+preds <- predict(model)
+mean(preds == labels) 
+table(Predicted = preds, Actual = labels)
+
+
+```
+
+
+
+# Test SPCA
+
+```{r}
+n_points <- 100
+
+
+# All stages
+
+All_Stage_test <- test_data %>%
+  filter(patient_id %in% sample(unique(patient_id), 100))
+
+patient_ids <- unique(All_Stage_test$patient_id)
+n_curves <- length(patient_ids)
+
+# Initialize array
+curve_array_test <- array(NA, dim = c(2, n_points, n_curves))
+
+dim(curve_array_test)
+
+for (i in seq_along(patient_ids)) {
+  temp_data <- All_Stage_test %>%
+    filter(patient_id == patient_ids[i]) %>%
+    arrange(row_number())  
+
+  # 🔽 ADD THIS: Angular ordering before filling the curve array
+  center_x <- mean(temp_data$x)
+  center_y <- mean(temp_data$y)
+  angles <- atan2(temp_data$y - center_y, temp_data$x - center_x)
+  order_idx <- order(angles)
+
+  # 🔄 REPLACE this with ordered points
+  curve_array_test[1,,i] <- temp_data$x[order_idx]
+  curve_array_test[2,,i] <- temp_data$y[order_idx]
+}
+
+
+
+test_labels <- All_Stage_test %>%
+  group_by(patient_id) %>%
+  slice(1) %>%
+  pull(Stage) %>%
+  as.factor()
+
+
+aligned_test <- array(NA, dim = dim(curve_array_test))
+
+# Loop over test curves and align each to training mean
+for (i in 1:dim(curve_array_test)[3]) {
+  # align training mean (mu_curve$mu) and test curve (curve_array_test[,,i])
+  out <- curve_srvf_align(array(c(mu_curve$mu, curve_array_test[,,i]), dim = c(2, n_points, 2)))
+  aligned_test[,,i] <- out$qn[,,2]  # the aligned test curve (second in array)
+}
+
+
+
+
+project_to_pca <- function(test_curves, mean_curve, basis_vecs) {
+  n_test <- dim(test_curves)[3]
+  n_basis <- dim(basis_vecs)[2]
+  scores <- matrix(0, nrow = n_basis, ncol = n_test)
+
+  for (i in 1:n_test) {
+    q_i <- test_curves[, , i]
+    diff_q <- as.vector(q_i - mean_curve)
+    for (j in 1:n_basis) {
+      scores[j, i] <- sum(diff_q * basis_vecs[, j])
+    }
+  }
+
+  return(scores)
+}
+test_scores <- project_to_pca(aligned_test, mu_curve$mu, curve_PCA$U)
+
+test_preds <- predict(model, newdata = as.data.frame(t(test_scores)))
+mean(test_preds == test_labels)
+
+table(Predicted = test_preds, Actual = test_labels) 
+```
+
+
+
+

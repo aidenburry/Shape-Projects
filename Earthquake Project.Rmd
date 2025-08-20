@@ -1,0 +1,318 @@
+---
+title: "Earthquake Project"
+output: html_document
+date: "2025-03-19"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+# Read in and subset
+
+```{r}
+library(tidyverse)
+Earthquake = read.csv('Earthquake.csv',T)
+
+Earthquake = Earthquake %>% 
+  filter(Type == 'Earthquake') %>% 
+  select(c(Date, Time, Latitude, Longitude, Depth, Magnitude))
+```
+
+
+
+
+
+# Create Time
+
+```{r}
+library(lubridate)
+Earthquake$DateTime = as.POSIXct(
+  paste(Earthquake$Date, Earthquake$Time), 
+  format = "%m/%d/%Y %H:%M:%S", 
+  tz = "UTC"
+)
+
+Earthquake = Earthquake %>% select(-c(Date, Time))
+
+Earthquake = Earthquake %>% 
+  mutate(Year = year(DateTime))
+```
+
+
+
+
+
+
+# Distance Calculator 
+
+```{r}
+ latlon_to_cartesian <- function(lat, lon, depth) {
+   
+  earth_radius = 6371 
+  lat = lat * pi / 180  
+  lon = lon * pi / 180
+  r = earth_radius - depth  
+  
+  x = r * cos(lat) * cos(lon)
+  y = r * cos(lat) * sin(lon)
+  z = r * sin(lat)
+  
+  return(c(x, y, z))
+}
+
+
+```
+
+
+
+
+
+
+
+# Visualize
+
+
+```{r}
+library(rgl)  
+library(ggplot2)  
+
+Earth_Subset = Earthquake 
+
+
+earth_radius <- 6371  
+lat_rad <- Earth_Subset$Latitude * pi / 180
+lon_rad <- Earth_Subset$Longitude * pi / 180
+
+
+Earth_Subset$x <- earth_radius * cos(lat_rad) * cos(lon_rad)
+Earth_Subset$y <- earth_radius * cos(lat_rad) * sin(lon_rad)
+Earth_Subset$z <- earth_radius * sin(lat_rad) 
+
+
+plot3d(Earth_Subset$Longitude, Earth_Subset$Latitude, Earth_Subset$Depth,
+       col = heat.colors(Earth_Subset$Magnitude), size = 5,
+       xlab = "X (km)", ylab = "Y (km)", zlab = "Z (km)")
+
+
+
+
+Earth_Subset = Earthquake %>% filter(Year == 2011)
+
+
+earth_radius <- 6371  
+lat_rad <- Earth_Subset$Latitude * pi / 180
+lon_rad <- Earth_Subset$Longitude * pi / 180
+
+
+Earth_Subset$x <- earth_radius * cos(lat_rad) * cos(lon_rad)
+Earth_Subset$y <- earth_radius * cos(lat_rad) * sin(lon_rad)
+Earth_Subset$z <- earth_radius * sin(lat_rad) 
+
+
+plot3d(Earth_Subset$x, Earth_Subset$y, Earth_Subset$z,
+       col = heat.colors(Earth_Subset$Magnitude), size = 5,
+       xlab = "X (km)", ylab = "Y (km)", zlab = "Z (km)")
+```
+
+
+
+
+
+
+# Get TDA Features
+
+```{r}
+library(TDA)
+library(zoo)
+
+# Loop through all years
+
+Earthquake_Topology = data.frame(Year = c(),
+                                 num_clusters = c(),
+                                 num_loops = c(),
+                                 avg_persistence_clusters = c(),
+                                 max_persistence_clusters = c(),
+                                 avg_persistence_loops = c(),
+                                 max_persistence_loops = c())
+for(i in 1965:2016){
+  
+  Earth_Temp = Earthquake %>% 
+    filter(Year == i)  %>% 
+    select(Latitude, Longitude, Depth)
+  
+  
+  cartesian_coords = t(apply(Earth_Temp, 1, function(row) {
+  latlon_to_cartesian(row["Latitude"], row["Longitude"], row["Depth"])
+}))
+  
+  distance_matrix = as.matrix(dist(cartesian_coords))
+  #distance_matrix = distance_matrix/max(distance_matrix)
+  
+  Diag = ripsDiag(distance_matrix, maxdimension = 1, maxscale = 1000, dist = "arbitrary")
+  
+  Earthquake_Topology_Temp = data.frame(
+  Year = i,
+  num_clusters = nrow(Diag$diagram[Diag$diagram[,1] == 0,]),
+  
+  num_loops = ifelse(is.null(nrow(Diag$diagram[Diag$diagram[,1] == 1,])), 0, nrow(Diag$diagram[Diag$diagram[,1] == 1,])),
+  
+  avg_persistence_clusters = mean(Diag$diagram[Diag$diagram[,1] == 0,3] - 
+                                 Diag$diagram[Diag$diagram[,1] == 0,2]),
+  
+  avg_persistence_loops = mean(Diag$diagram[Diag$diagram[,1] == 1,3] - 
+                                 Diag$diagram[Diag$diagram[,1] == 1,2]),
+  
+  max_persistence_loops = max(Diag$diagram[Diag$diagram[,1] == 1,3] - 
+                                 Diag$diagram[Diag$diagram[,1] == 1,2])
+  
+)
+  
+  Earthquake_Topology = rbind(Earthquake_Topology, Earthquake_Topology_Temp)
+  
+}
+
+
+
+Earthquake_Topology$avg_persistence_loops[is.na(Earthquake_Topology$avg_persistence_loops)] = 0
+Earthquake_Topology$max_persistence_loops[Earthquake_Topology$max_persistence_loops == -Inf] = 0
+
+
+
+
+window_size = 3
+
+# Apply rolling mean to each variable
+Earthquake_Topology = Earthquake_Topology %>%
+  arrange(Year) %>%  # Ensure data is sorted by year
+  mutate(
+    rolling_num_clusters = rollmean(num_clusters, k = window_size, fill = mean(num_clusters, na.rm = TRUE), align = "right"),
+    rolling_num_loops = rollmean(num_loops, k = window_size, fill = mean(num_loops, na.rm = TRUE), align = "right"),
+    rolling_avg_persistence_clusters = rollmean(avg_persistence_clusters, k = window_size, fill = mean(avg_persistence_clusters, na.rm = TRUE), align = "right"),
+    rolling_avg_persistence_loops = rollmean(avg_persistence_loops, k = window_size, fill = mean(avg_persistence_loops, na.rm = TRUE), align = "right"),
+    rolling_max_persistence_loops = rollmean(max_persistence_loops, k = window_size, fill = mean(max_persistence_loops, na.rm = TRUE), align = "right")
+  )
+
+Earthquake_Topology
+
+```
+
+# Get response variables
+
+```{r}
+Earthquake_Response = Earthquake %>% 
+  select(Magnitude, Year)
+
+Max_Earthquake = Earthquake_Response %>% 
+  group_by(Year) %>% 
+  summarize(Largest_Earthquake_Next_Year = max(Magnitude),
+            Num_Earthquakes_Next_Year = n(),
+            Num_Major_Earthquakes_Next_Year = sum(Magnitude > 8))
+
+
+
+
+
+Max_Earthquake = Max_Earthquake %>% mutate(Year = Year-1)
+
+Earthquakes = merge(Earthquake_Topology, Max_Earthquake)
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# Model Largest_Earthquake_Next_Year
+
+```{r}
+summary(lm(Largest_Earthquake_Next_Year ~ num_clusters + num_loops + avg_persistence_clusters + avg_persistence_loops + avg_persistence_loops + max_persistence_loops + rolling_num_clusters + rolling_num_loops + rolling_avg_persistence_clusters + rolling_avg_persistence_loops + rolling_max_persistence_loops, data = Earthquakes))
+
+
+
+X = as.matrix(Earthquakes[,2:10])
+Y = Earthquakes$Largest_Earthquake_Next_Year
+
+
+cv_lasso = cv.glmnet(X, Y, alpha = 1) 
+coef(cv_lasso, s = "lambda.min") 
+
+
+model1 = lm(Largest_Earthquake_Next_Year ~ num_clusters + avg_persistence_loops + rolling_num_clusters + rolling_num_loops, data = Earthquakes)
+
+
+plot(model1)
+```
+
+
+
+# Model Num_Earthquakes_Next_Year
+
+
+```{r}
+library(glmnet)
+
+
+summary(lm(Num_Earthquakes_Next_Year ~ num_clusters + num_loops + avg_persistence_clusters + avg_persistence_loops + avg_persistence_loops + max_persistence_loops + rolling_num_clusters + rolling_num_loops + rolling_avg_persistence_clusters + rolling_avg_persistence_loops + rolling_max_persistence_loops, data = Earthquakes))
+
+
+
+X = as.matrix(Earthquakes[,2:10])
+Y = Earthquakes$Num_Earthquakes_Next_Year
+
+
+cv_lasso = cv.glmnet(X, Y, alpha = 1) 
+coef(cv_lasso, s = "lambda.min") 
+
+
+summary(lm(Num_Earthquakes_Next_Year ~ num_clusters + num_loops + avg_persistence_loops + avg_persistence_loops + max_persistence_loops + rolling_num_clusters + rolling_avg_persistence_loops + rolling_max_persistence_loops, data = Earthquakes))
+
+```
+
+
+# Num_Major_Earthquakes_Next_Year
+
+```{r}
+summary(glm(Num_Major_Earthquakes_Next_Year ~ num_clusters + num_loops + avg_persistence_clusters + avg_persistence_loops + avg_persistence_loops + max_persistence_loops + rolling_num_clusters + rolling_num_loops + rolling_avg_persistence_clusters + rolling_avg_persistence_loops + rolling_max_persistence_loops, data = Earthquakes, family = "poisson"))
+
+
+
+X = as.matrix(Earthquakes[,2:10])
+Y = Earthquakes$Num_Major_Earthquakes_Next_Year
+
+
+cv_lasso = cv.glmnet(X, Y, family = "poisson", alpha = 1)
+
+
+coef(cv_lasso, s = "lambda.min")
+
+
+summary(glm(Num_Major_Earthquakes_Next_Year ~ num_loops + rolling_num_clusters , data = Earthquakes, family = "poisson"))
+
+```
+```
+
+
+
+
+
+
+
+
+
